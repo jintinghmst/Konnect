@@ -269,6 +269,8 @@ class Context:
         if self.pcb is None:
             return None
         b = layout.load(self.pcb)
+        if not b.footprints:                 # a blank board from project creation is not a layout yet
+            return None
         st_file = self.d.get("stackup_file")
         from .. import stackup
         st = stackup.from_json(self.root / st_file) if st_file else stackup.from_board(self.pcb)
@@ -352,7 +354,11 @@ class Context:
             l_dcr_ohm=val(self.pd("inductor", "dcr", "inductor DCR")), cout=self.banks("cout", self.vout_set),
             cin=self.banks("cin", vin), rds_hs_ohm=val(self.p("ic", "rds_hs")), rds_ls_ohm=val(self.p("ic", "rds_ls")),
             source_r_ohm=val(self.pd("source", "r", "source R")), source_l_h=val(self.pd("source", "l", "source L")),
-            dead_time_s=val(self.pd("ic", "t_dead", "dead time")), c_sw_f=val(self.pd("ic", "c_sw", "switch-node C")),
+            # the testbench ramps each gate's conductance over edge_s on the way up and again on
+            # the way down, so the two switches overlap (modelled shoot-through) unless the gap
+            # between gate pulses is at least 2 edges: the datasheet's dead time is added to that
+            dead_time_s=2 * val(self.pd("ic", "t_edge", "switching edge")) + val(self.pd("ic", "t_dead", "dead time")),
+            c_sw_f=val(self.pd("ic", "c_sw", "switch-node C")),
             edge_s=val(self.pd("ic", "t_edge", "switching edge")), cycles=self.s.spice_cycles,
             measure_cycles=self.s.spice_measure_cycles)
         return tb
@@ -917,7 +923,7 @@ def s04(ctx):
 
 def s05(ctx):
     if ctx.board is None:
-        raise Missing(["a board (no .kicad_pcb yet)"])
+        raise Missing(["a placed and routed board (the .kicad_pcb has no footprints yet)"])
     ln = ctx.lumped
     base = ln.details["layout_parasitics"]
     io = val(ctx.op["iout_max"])
@@ -1044,7 +1050,10 @@ def _guess_refs(net) -> dict:
         if gnd:
             out["cin"] = [c.ref for c in net.between(vin, gnd, "C")] if vin else []
             out["cout"] = [c.ref for c in net.between(vout, gnd, "C")] if vout else []
-        pin_of = {n: p for p, n in comps[ic].pins.items()}
+        # first (lowest-numbered) IC pin on each net: VIN before an EN tied to it
+        pin_of = {}
+        for p_, n in sorted(comps[ic].pins.items(), key=lambda kv: (len(kv[0]), kv[0])):
+            pin_of.setdefault(n, p_)
         out.update({"ic_vin": pin_of.get(vin), "ic_sw": pin_of.get(sw), "ic_gnd": pin_of.get(gnd)})
         # feedback divider: R_top from VOUT to a net on an IC pin, R_bot from that net to GND
         for top in (r for r in comps if r.startswith("R") and vout in comps[r].pins.values()):
@@ -1093,11 +1102,22 @@ def template(project: str | Path, iteration: int | None = None) -> Path:
         x = _num(r["criterion"], pattern)
         return _entry(x * scale if x is not None else None, unit, cite(r["id"]) if x is not None else "")
 
-    text = " ".join(f"{r['parameter']} {r['condition']} {r['criterion']}" for r in spec.get("requirements", [])) \
-        + " " + spec.get("title", "") + " " + spec.get("brief", "")
-    rng = re.search(r"(\d+(?:\.\d+)?)\s*(?:-|–|to)\s*(\d+(?:\.\d+)?)\s*V\b", text)
-    vout = _num(text, r"(\d+(?:\.\d+)?)\s*V\s*(?:out|output)") or _num(text, r"to\s*(\d+(?:\.\d+)?)\s*V")
-    iout = _num(text, r"(\d+(?:\.\d+)?)\s*A\s*(?:max|maximum|load|out)")
+    def cond(cat, pattern, unit=""):
+        """A number from a requirement's test condition (e.g. the ambient)."""
+        r = reqs.get(_key(cat))
+        x = _num(r["condition"], pattern) if r else None
+        return _entry(x, unit, cite(r["id"]) if x is not None else "")
+
+    # the title and brief name the converter ("24 V to 5 V, 1 A"); the requirements add detail
+    head = spec.get("title", "") + " " + spec.get("brief", "")
+    text = head + " " + " ".join(f"{r['parameter']} {r['condition']} {r['criterion']}"
+                                 for r in spec.get("requirements", []))
+    in_range = (reqs.get(_key("Input range")) or {}).get("condition", "")
+    rng = re.search(r"(\d+(?:\.\d+)?)\s*(?:-|–|to)\s*(\d+(?:\.\d+)?)\s*V\b", in_range or text)
+    vout = (_num(head, r"to\s*(\d+(?:\.\d+)?)\s*V") or _num(text, r"(\d+(?:\.\d+)?)\s*V\s*(?:out|output)")
+            or _num(text, r"of\s*(\d+(?:\.\d+)?)\s*V"))
+    iout = _num(head, r"(\d+(?:\.\d+)?)\s*A\b") or _num(text, r"(\d+(?:\.\d+)?)\s*A\s*(?:max|maximum|load|out)")
+    vnom = _num(text, r"(\d+(?:\.\d+)?)\s*V\s*nominal")
     src_spec = (f"design/records/01_specification.json rev {spec.get('revision')} (accepted)"
                 if spec.get("status") == dsn.ACCEPTED else "")
     tr = reqs.get(_key("Load transient"))
@@ -1106,7 +1126,7 @@ def template(project: str | Path, iteration: int | None = None) -> Path:
         "suite": NAME, "version": VERSION,
         "schematic": sch.name if sch else None, "board": pcb.name if pcb else None, "stackup_file": None,
         "operating": {"vin_min": _entry(float(rng.group(1)) if rng else None, "V", src_spec if rng else ""),
-                      "vin_nom": _entry(None, "V"),
+                      "vin_nom": _entry(vnom, "V", src_spec if vnom else ""),
                       "vin_max": _entry(float(rng.group(2)) if rng else None, "V", src_spec if rng else ""),
                       "vout": _entry(vout, "V", src_spec if vout else ""),
                       "iout_max": _entry(iout, "A", src_spec if iout else "")},
@@ -1118,14 +1138,16 @@ def template(project: str | Path, iteration: int | None = None) -> Path:
                                "settle": lim("Load transient", r"(\d+(?:\.\d+)?)\s*µs", 1e-6, "s"),
                                "step_from": _entry(0.25, "", tr_src), "step_to": _entry(0.75, "", tr_src),
                                "slew": _entry(1e6, "A/s", tr_src)},
-            "Startup": {"overshoot": _entry(unit="V"), "inrush": _entry(unit="A")},
+            "Startup": {"overshoot": lim("Startup", r"overshoot\s*[≤<=]+\s*(\d+(?:\.\d+)?)\s*mV", 1e-3, "V"),
+                        "inrush": lim("Startup", r"inrush\s*[≤<=]+\s*(\d+(?:\.\d+)?)\s*A", 1, "A")},
             "Loop stability": {"pm": lim("Loop stability", r"phase margin\s*[≥>=]+\s*(\d+)", 1, "deg"),
                                "gm": lim("Loop stability", r"gain margin\s*[≥>=]+\s*(\d+)", 1, "dB")},
             "Efficiency": {"min": lim("Efficiency", r"[≥>=]+\s*(\d+(?:\.\d+)?)\s*%", 0.01)},
             "Thermal": {"tj_max": lim("Thermal", r"Tj\s*[≤<=]+\s*(?:Tj,max\s*[−-]\s*\d+\s*°C\s*\(e\.g\.\s*[≤<=]+\s*)?(\d+)",
-                                      1, "°C"), "ambient": _entry(unit="°C")},
+                                      1, "°C"),
+                        "ambient": cond("Thermal", r"Ta\s*(\d+(?:\.\d+)?)\s*°C", "°C")},
             "Line transient": {"max_dev": lim("Line transient", r"±\s*(\d+(?:\.\d+)?)\s*%", 0.01)},
-            "Light-load behaviour": {"ripple": _entry(unit="V")},
+            "Light-load behaviour": {"ripple": lim("Light-load behaviour", r"(\d+(?:\.\d+)?)\s*mV", 1e-3, "V")},
         },
         "refs": {k: refs.get(k) for k in ("ic", "ic_vin", "ic_gnd", "ic_sw", "inductor", "cin", "cout", "r_top",
                                           "r_bot", "sense", "sense_gnd")}
