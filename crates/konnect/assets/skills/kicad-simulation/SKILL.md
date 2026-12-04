@@ -21,7 +21,7 @@ Start with Konnect's `simulation` toolset (`load_toolset("simulation")`). Its
 `sim_inductor_check`, `sim_input_network`, `sim_conducted_emissions`,
 `sim_corner_sweep`, `sim_evaluate_check`, `sim_write_report`,
 `sim_render_document`, `sim_cycle_record`, `sim_layout_calc`,
-`sim_layout_parasitics` and `sim_verify`. The design
+`sim_layout_parasitics`, `sim_fetch_part_data` and `sim_verify`. The design
 records of `kicad-design-flow` (`sim_write_spec`, `sim_design_status`, ...) are
 in the separate `design` toolset. Pass every sourced input as
 `{"value": v, "source": "..."}`; a bare number is an assumption. Board tools
@@ -58,12 +58,26 @@ For a buck:
 1. Write the inputs file: `sim_verify(project_dir, write_template=True)`. It writes
    `iteration<N>/sim/inputs/buck_design.json`, pre-filled from the schematic (references,
    pins, nets) and the accepted specification (limits). Check every guessed reference.
-2. Fill every null value you can source, as `{value, unit, source}`, from the datasheets
-   (IC: fsw, VFB min/typ/max, RDS(on), current limits, soft-start, absolute maximum
-   ratings, θJA; inductor: DCR, Isat, Irms, L(I); capacitors: ESR, ESL, DC-bias curve,
-   ratings). Set `ic.controller` (`peak_current`, `voltage_mode` or `cot`) and
-   `ic.fixed_output` for an IC with an internal divider. Leave unknown values null:
-   never invent a source.
+2. Source the part data with `sim_fetch_part_data`, part by part (the IC, the inductor
+   and each capacitor MPN of the accepted part selection):
+   - `action="fetch"` with `mpn`, `role` (`ic`, `inductor`, `capacitor`) and the LCSC
+     number: it downloads the datasheet (the manufacturer's English edition first) into the
+     user's parts cache and returns the candidate pages for every missing field;
+   - read those pages in the returned `text` file, for the exact variant and package;
+   - `action="record"` with each value in SI units, its page and the line it comes from,
+     **verbatim**. The tool keeps a value only when the quote is on that page and contains
+     the number; fix and resubmit what it rejects, never paraphrase a quote;
+   - `action="apply"` copies every recorded value into the inputs file with its source.
+     A part already in the cache needs no fetch: the template fills it by MPN.
+   - `action="model"` reads what datasheets leave out (capacitor ESR across frequency and
+     ESL) from the vendor's plain-text SPICE models. The user downloads the vendor library
+     once, accepting its terms, into their Konnect data folder (`vendor/<vendor>/`, Murata
+     static MLCC netlists today); never copy it into a project or the repository. `apply`
+     then uses the ESR at the project's switching frequency.
+   Curves (capacitor DC bias, L(I), core loss) are not read from datasheet images; encrypted
+   vendor models cannot be read either, so those stay null. Set `ic.fixed_output` for an IC with an internal
+   divider. What no document gives (source and cable impedance, the real board's θJA)
+   stays null until the user or a measurement supplies it: never invent a source.
 3. Run `sim_verify(project_dir)`. The report is
    `iteration<N>/reports/buck_verification.pdf`.
 
@@ -85,6 +99,12 @@ What the suite fixes, so do not change or work around it:
   default, listed in the report as assumed, so the checks using it stay INCOMPLETE.
   Without a validated controller model (`ic.validated_by` empty), the closed-loop checks
   run on a generic controller of the IC's type and stay INCOMPLETE.
+- **Worst-case bounds**: a check whose only unsourced inputs have a cited worst-case range
+  (today: capacitance without a sourced DC-bias curve, 7-100 % of nominal; ESL without a
+  sourced value, 0.1-16.8 nH) is re-run at every corner of those ranges. It is PASS or FAIL
+  when all corners agree, and stays INCOMPLETE when the answer depends on where the true
+  value lies; the report lists each bound and its source. Output ripple (R-03) is bounded
+  today. Never invent a range to decide a check: a bound needs its own source.
 
 Questions the suite does not answer (e.g. conducted EMI) are added afterwards as separate
 `sim_*` checks in their own report; never as a replacement for a suite check, and never by

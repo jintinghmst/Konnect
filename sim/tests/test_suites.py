@@ -19,7 +19,8 @@ BUCK_CHECKS = ["R-01 Input range", "R-02 Output accuracy", "R-03 Output ripple",
                "S-03 Input capacitor RMS current", "S-04 Input network", "S-05 Layout copper and parasitics",
                "S-06 Model validation"]
 BUCK_CHARTS = ["Output voltage vs input voltage", "Output voltage window at the load",
-               "Output ripple vs input voltage", "Input voltage and inductor current ripple vs input voltage",
+               "Inductor ripple current vs input voltage",
+              "Input capacitor RMS current and inductor peak current vs input voltage",
                "Output voltage ripple (AC part)", "Input voltage ripple at the IC (AC part)", "Inductor current",
                "Switch-node voltage", "Load step response", "Start-up and restart", "Loop gain",
                "Efficiency vs input voltage", "Losses at Vin max, full load", "Board temperature",
@@ -110,8 +111,11 @@ def test_template_keeps_values_already_filled(tmp_path):
     assert d2["ic"]["fsw"]["value"] == 1.1e6 and d2["ic"]["fsw"]["source"] == "datasheet p.6"
 
 
-def test_the_tool_and_the_registry():
+def test_the_tool_and_the_registry(tmp_path):
     assert suites.SUITES == {"buck": buck}
+    with pytest.raises(ValueError, match="no project folder"):
+        suites.run(tmp_path / "missing", "buck")
+    assert not (tmp_path / "missing").exists()
     with pytest.raises(ValueError):
         suites.run(".", "flyback")
 
@@ -120,3 +124,25 @@ def test_tool_writes_the_template_only_when_asked(tmp_path):
     out = tools.verify(str(tmp_path), write_template=True)
     assert Path(out["inputs"]).is_file()
     assert not list((tmp_path / "iteration1/reports").glob("*.pdf"))
+
+
+def test_worst_case_bounds_decide_only_what_all_corners_agree_on(tmp_path):
+    from konnect_sim.project import Folders
+    from konnect_sim.report import Check
+    ctx = buck.Context(tmp_path, Folders(tmp_path, 1), {}, buck.SETTINGS)
+
+    def mk(assumed):
+        return Check("Output ripple", "<= 50 mVpp", "x", INCOMPLETE, "m", assumptions=list(assumed),
+                     value=0.01, limit=0.05)
+    seen = []
+    c = buck.bounded(ctx, mk(["C1 ESL", "C2 DC-bias curve", "C4 DC-bias curve (none: nominal C)"]),
+                     lambda cc: seen.append(cc.corner) or 0.01 / cc.corner["cbias"] * 0.2, lambda x: x * 1e3, "mVpp", "")
+    assert len(seen) == 4 and {s["cbias"] for s in seen} == {0.07, 1.0}       # every corner of both bounds
+    assert c.status == PASS and all(a.startswith("bounded: ") for a in c.assumptions)
+    assert any("Fortunato" in s for s in c.sources) and c.value == pytest.approx(0.002 / 0.07)
+    c = buck.bounded(ctx, mk(["C2 DC-bias curve"]), lambda cc: 0.004 / cc.corner["cbias"], lambda x: x, "V", "")
+    assert c.status == INCOMPLETE and "depends on where" in c.to_complete         # corners disagree
+    c = buck.bounded(ctx, mk(["C2 DC-bias curve"]), lambda cc: 0.2, lambda x: x, "V", "")
+    assert c.status == FAIL                                                          # misses at every corner
+    c = buck.bounded(ctx, mk(["C2 DC-bias curve", "source R"]), lambda cc: 0.0, lambda x: x, "V", "")
+    assert c.status == INCOMPLETE and c.assumptions == ["C2 DC-bias curve", "source R"]   # not boundable: untouched

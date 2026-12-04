@@ -211,6 +211,26 @@ Default iteration: the latest. A full buck run takes a few minutes."#,
             json!({"type": "object", "properties": {"project_dir": {"type": "string"}, "circuit": {"enum": ["buck"], "default": "buck", "description": "circuit class with a standard suite"}, "iteration": {"type": "integer"}, "write_template": {"type": "boolean", "default": false}}, "required": ["project_dir"]}),
             |args, ctx| async move { handle_sim_verify(args, ctx).await }
         ),
+        tool!(
+            "sim_fetch_part_data",
+            r#"Manufacturer data for the simulations, kept per MPN in the user's parts cache with its
+evidence. ``action``:
+"fetch" (mpn, role ic|inductor|capacitor; lcsc/url/pdf_path optional): download the
+datasheet (URL, else the JLCPCB/LCSC database), keep its page-tagged text and return
+the candidate pages for every field still missing; read them in the returned ``text``
+file. "record" (mpn, values [{field, value, page, quote, note?}], value in SI units):
+keep a value only when its quote is verbatim on that page and contains the number.
+"apply" (project_dir, iteration?): copy every recorded value into
+iteration<N>/sim/inputs/buck_design.json for the schematic parts with that MPN (sourced
+entries are kept unless ``overwrite``). "status" (project_dir): per part, recorded and
+missing fields. "model" (mpn): read the part's plain-text vendor model from the vendor
+libraries the user downloaded into their Konnect data folder (vendor/<vendor>/; Murata
+static MLCC netlists today) and record ESR at 100 kHz-5 MHz, ESL and C at 0 V, with the
+model file as source; "apply" then uses ESR at the project's switching frequency.
+Curves (DC bias, L(I)) are not read from datasheet images."#,
+            json!({"type": "object", "properties": {"action": {"enum": ["fetch", "record", "model", "apply", "status"]}, "mpn": {"type": "string"}, "role": {"enum": ["ic", "inductor", "capacitor"]}, "lcsc": {"type": "string"}, "url": {"type": "string"}, "pdf_path": {"type": "string"}, "values": {"type": "array", "minItems": 1, "items": {"type": "object", "additionalProperties": false, "properties": {"field": {"type": "string"}, "value": {"anyOf": [{"type": "number"}, {"type": "string"}], "description": "SI units (ohm, A, V, s, Hz, ...); a word for text fields"}, "page": {"type": "integer", "minimum": 1}, "quote": {"type": "string", "description": "the line, verbatim, from that page"}, "note": {"type": "string"}}, "required": ["field", "value", "page", "quote"]}}, "project_dir": {"type": "string"}, "iteration": {"type": "integer"}, "overwrite": {"type": "boolean", "default": false}, "refresh": {"type": "boolean", "default": false}}, "required": ["action"]}),
+            |args, ctx| async move { handle_sim_fetch_part_data(args, ctx).await }
+        ),
     ]
 }
 
@@ -625,6 +645,30 @@ async fn handle_sim_verify(args: &Value, _ctx: &ToolContext) -> anyhow::Result<C
         "sim_verify",
         args,
         &["project_dir", "circuit", "iteration", "write_template"],
+    )
+    .await
+}
+
+async fn handle_sim_fetch_part_data(
+    args: &Value,
+    _ctx: &ToolContext,
+) -> anyhow::Result<CallToolResult> {
+    run_sim(
+        "sim_fetch_part_data",
+        args,
+        &[
+            "action",
+            "mpn",
+            "role",
+            "lcsc",
+            "url",
+            "pdf_path",
+            "values",
+            "project_dir",
+            "iteration",
+            "overwrite",
+            "refresh",
+        ],
     )
     .await
 }

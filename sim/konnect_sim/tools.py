@@ -726,6 +726,70 @@ def layout_parasitics(board: str, ic: str, ic_vin: str, ic_gnd: str, ic_sw: str,
     return out
 
 
+# ── manufacturer data ──────────────────────────────────────────────────────
+
+def fetch_part_data(action: str, mpn: str | None = None, role: str | None = None, lcsc: str | None = None,
+                    url: str | None = None, pdf_path: str | None = None, values: list | None = None,
+                    project_dir: str | None = None, iteration: int | None = None, overwrite: bool = False,
+                    refresh: bool = False) -> dict:
+    """Manufacturer data for the simulations, kept per MPN in the user's parts cache with its
+    evidence. ``action``:
+    "fetch" (mpn, role ic|inductor|capacitor; lcsc/url/pdf_path optional): download the
+    datasheet (URL, else the JLCPCB/LCSC database), keep its page-tagged text and return
+    the candidate pages for every field still missing; read them in the returned ``text``
+    file. "record" (mpn, values [{field, value, page, quote, note?}], value in SI units):
+    keep a value only when its quote is verbatim on that page and contains the number.
+    "apply" (project_dir, iteration?): copy every recorded value into
+    iteration<N>/sim/inputs/buck_design.json for the schematic parts with that MPN (sourced
+    entries are kept unless ``overwrite``). "status" (project_dir): per part, recorded and
+    missing fields. "model" (mpn): read the part's plain-text vendor model from the vendor
+    libraries the user downloaded into their Konnect data folder (vendor/<vendor>/; Murata
+    static MLCC netlists today) and record ESR at 100 kHz-5 MHz, ESL and C at 0 V, with the
+    model file as source; "apply" then uses ESR at the project's switching frequency.
+    Curves (DC bias, L(I)) are not read from datasheet images."""
+    from . import partdata
+    if action == "fetch":
+        if not mpn or not role:
+            raise ValueError("fetch needs mpn and role")
+        return partdata.fetch(mpn, role, lcsc=lcsc, url=url, pdf_path=pdf_path, refresh=refresh)
+    if action == "record":
+        if not mpn or not values:
+            raise ValueError("record needs mpn and values")
+        return partdata.record(mpn, values)
+    if action == "model":
+        if not mpn:
+            raise ValueError("model needs mpn")
+        return partdata.model(mpn)
+    if action in ("apply", "status"):
+        if not project_dir:
+            raise ValueError(f"{action} needs project_dir")
+        if action == "status":
+            return {"parts": partdata.project_parts(project_dir), "cache": str(partdata.cache_root())}
+        from . import netlist, suites
+        sch = next(Path(project_dir).glob("*.kicad_sch"), None)       # check before anything is created
+        if sch is None:
+            raise ValueError(f"no KiCad schematic in {project_dir}")
+        from .project import Folders
+        F = Folders(Path(project_dir), iteration) if iteration else Folders.latest(Path(project_dir))
+        before_path = F.inputs / "buck_design.json"
+        before = json.loads(before_path.read_text(encoding="utf-8")) if before_path.is_file() else {}
+        path = suites.template(project_dir, "buck", iteration)       # also fills from the cache
+        doc = json.loads(Path(path).read_text(encoding="utf-8"))
+        partdata.fill_inputs(doc, netlist.load(sch).components, overwrite=overwrite)
+        Path(path).write_text(json.dumps(doc, indent=2, ensure_ascii=False), encoding="utf-8")
+        # report every entry the step changed, whichever of the two fills made it
+        filled = {}
+        for sec, ref in [("ic", (doc.get("refs") or {}).get("ic")), ("inductor", (doc.get("refs") or {}).get("inductor"))] +                 [(("capacitors", r), r) for r in (doc.get("capacitors") or {})]:
+            new = doc.get(sec[0], {}).get(sec[1], {}) if isinstance(sec, tuple) else doc.get(sec, {})
+            old = before.get(sec[0], {}).get(sec[1], {}) if isinstance(sec, tuple) else before.get(sec, {})
+            changed = [k for k, v in new.items() if k != "mpn" and v != old.get(k) and v not in (None, "")
+                       and not (isinstance(v, dict) and v.get("value") is None)]
+            if changed:
+                filled[ref] = changed
+        return {"inputs": str(path), "filled": filled}
+    raise ValueError("action must be fetch, record, model, apply or status")
+
+
 # ── standard verification suites ───────────────────────────────────────────
 
 def verify(project_dir: str, circuit: str = "buck", iteration: int | None = None,

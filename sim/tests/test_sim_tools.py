@@ -21,7 +21,7 @@ FIXTURE = SIM.parent / "crates/konnect-sexp/tests/fixtures/pic_programmer.kicad_
 
 def test_catalog_lists_every_tool_with_a_schema():
     cat = cli.catalog()
-    assert len(cat) == len(cli.TOOLS) == 23
+    assert len(cat) == len(cli.TOOLS) == 24
     for t in cat:
         assert t["name"].startswith("sim_") and t["description"]
         sch = t["input_schema"]
@@ -119,8 +119,9 @@ def test_report_embeds_figures_relative_to_the_report(tmp_path):
     snaps = {"24V_5A": snap, "24V_0A": idle}
     figs = figures.ripple_figures(tmp_path / "figs", snaps, [24.0], [0.0, 5.0], vout_pp_max=0.03,
                                   vin_pp_max=0.5, il_pp_target=1.5)
-    assert [t for t, _ in figs][:2] == ["Output ripple vs input voltage",
-                                         "Input voltage and inductor current ripple vs input voltage"]
+    # current trends against input voltage first (no icin row here, so peak current alone)
+    assert [t for t, _ in figs][:2] == ["Inductor ripple current vs input voltage",
+                                         "Inductor peak current vs input voltage"]
     assert all(Path(p).stat().st_size > 1000 for _, p in figs)
     c1 = tools.evaluate_check("a", "<= 1", 0.5, 1.0, "max", "m", {"x": {"value": 1, "source": "s"}})
     rep = tools.write_report("t", "d", [c1], str(tmp_path), "r", documents=["md"],
@@ -141,14 +142,16 @@ def test_ripple_figures_report_the_checked_window_not_the_drawn_cycles(tmp_path,
     from konnect_sim import figures
     period = 1 / 400e3
     t = np.linspace(0, 20 * period, 4000)
-    vout = 5 + 0.002 * np.sin(2 * np.pi * t / period) + np.where(t < 2 * period, 0.004, 0.0)  # early excursion
-    snap = np.vstack([t, 24 + 0 * t, vout, 5 + 0 * t, np.where((t % period) < 0.2 * period, 24.0, 0.0)])
+    early = np.where(t < 2 * period, 1.0, 0.0)                                       # an early excursion
+    vout = 5 + 0.002 * np.sin(2 * np.pi * t / period) + 0.004 * early
+    il = 1 + 0.3 * np.sin(2 * np.pi * t / period) + 0.2 * early
+    snap = np.vstack([t, 24 + 0 * t, vout, il, np.where((t % period) < 0.2 * period, 24.0, 0.0)])
     seen = {}
     monkeypatch.setattr(figures, "metric_vs_x", lambda path, x, panels, **kw: seen.setdefault("p", panels) and str(path))
     monkeypatch.setattr(figures, "waveform_grid", lambda path, get, **kw: seen.setdefault(Path(path).name, get) and str(path))
     figures.ripple_figures(tmp_path, {"24V_5A": snap}, [24.0], [5.0], period=period, draw_cycles=3)
     full = float(np.ptp(vout))
-    assert seen["p"][0]["series"]["5 A"][0] == pytest.approx(full * 1e3)
+    assert seen["p"][0]["series"]["5 A"][0] == pytest.approx(float(np.ptp(il)))     # ripple-current trend
     t_drawn, _, pp = seen["fig_ripple_vout.png"](24.0, 5.0)
     assert pp == pytest.approx(full) and t_drawn[-1] - t_drawn[0] == pytest.approx(3 * period, rel=0.01)
 
@@ -242,7 +245,7 @@ def _bridge(*args, stdin=""):
 
 def test_bridge_protocol_as_konnect_calls_it():
     code, cat = _bridge("--catalog")
-    assert code == 0 and len(cat) == 23
+    assert code == 0 and len(cat) == 24
     code, out = _bridge("sim_layout_calc", stdin=json.dumps({"kind": "via_inductance",
                                                                "params": {"h_mm": 1.6, "d_mm": 0.4}}))
     assert code == 0 and out["ok"] and out["result"]["henry"] * 1e9 == pytest.approx(1.207, abs=0.01)

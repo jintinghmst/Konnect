@@ -92,6 +92,54 @@ DEFAULTS = {
     ("design", "resistor_tol_pct"): (1.0, "%"), ("design", "er"): (4.5, ""),
 }
 
+# Worst-case bounds for inputs no document gives. A check whose only unsourced inputs are
+# boundable is re-run at every corner of these ranges: it is decided (PASS or FAIL) when all
+# corners agree, and stays INCOMPLETE when the answer depends on where in the range the true
+# value lies. Each range carries the source that makes it a bound, not a guess.
+BOUNDS = {
+    "cbias": {"lo": 0.07, "hi": 1.0, "unit": "x nominal C",
+              "source": "capacitance with no sourced DC-bias curve bounded to 7-100 % of nominal: Analog Devices "
+                        "(Maxim) tutorial 5527, M. Fortunato, Dec 2012, 'Temperature and Voltage Variation of Ceramic "
+                        "Capacitors, or Why Your 4.7 uF Capacitor Becomes a 0.33 uF Capacitor', https://www.analog.com/"
+                        "en/resources/technical-articles/temperature-and-voltage-variation-ceramic-capacitor.html"},
+    "esl": {"lo": 0.1e-9, "hi": 16.8e-9, "unit": "H",
+            "source": "ESL with no sourced value bounded to 0.1-16.8 nH: 16.8 nH is the partial inductance of a straight "
+                      "20 mm x 0.5 mm conductor (Rosa/Grover, parasitics.bar_inductance), twice the 10 mm height of the "
+                      "largest SMD capacitor body on a small power board"},
+}
+BOUNDABLE = re.compile(r"^C\d+ (ESL|DC-bias curve.*)$")
+
+
+def bounded(ctx, c: Check, evaluate, show, unit: str, where: str) -> Check:
+    """Decide ``c`` over the BOUNDS corners when its only unsourced inputs are boundable.
+    ``evaluate(corner_ctx)`` returns the check's value at a corner; ``show`` formats it."""
+    if c.status != "INCOMPLETE" or not c.assumptions or not all(BOUNDABLE.match(a) for a in c.assumptions):
+        return c
+    import itertools
+    vals = []
+    for cb, esl in itertools.product((BOUNDS["cbias"]["lo"], BOUNDS["cbias"]["hi"]),
+                                     (BOUNDS["esl"]["lo"], BOUNDS["esl"]["hi"])):
+        cctx = Context(ctx.root, ctx.F, ctx.d, ctx.s)
+        cctx.corner = {"cbias": cb, "esl": esl}
+        vals.append(((cb, esl), evaluate(cctx)))
+    meets = [(v <= c.limit) if c.sense == "max" else (v >= c.limit) for _, v in vals]
+    worst = max(vals, key=lambda kv: kv[1] if c.sense == "max" else -kv[1])
+    txt = (f"; worst-case bound over {len(vals)} corners (unsourced C {BOUNDS['cbias']['lo']:.0%}-100 % of nominal, "
+           f"unsourced ESL {BOUNDS['esl']['lo'] * 1e9:g}-{BOUNDS['esl']['hi'] * 1e9:g} nH, {where}): "
+           + ", ".join(f"{show(v):.2f}" for _, v in vals) + f" {unit}")
+    c.result += txt
+    if all(meets) or not any(meets):
+        c.status = "PASS" if all(meets) else "FAIL"
+        c.sources += [BOUNDS["cbias"]["source"], BOUNDS["esl"]["source"]]
+        c.method += "; decided by worst-case bounds over the unsourced capacitor inputs"
+        c.assumptions = [f"bounded: {a}" for a in c.assumptions]
+        c.value = worst[1]
+    else:
+        c.to_complete = (c.to_complete + " " if c.to_complete else "") + \
+            "The result depends on where the unsourced capacitor values lie within their bounds: source them."
+    return c
+
+
 # catalogue id -> category (kicad-design-flow spec-catalogue.md)
 CORE = [("R-01", "Input range"), ("R-02", "Output accuracy"), ("R-03", "Output ripple"),
         ("R-04", "Load transient"), ("R-05", "Startup"), ("R-06", "Loop stability"), ("R-07", "Efficiency"),
@@ -115,6 +163,7 @@ class Context:
         self.spec = dsn.load(project, dsn.SPEC) or {}
         self.fig = F.figures
         self.assumed_defaults: list[str] = []
+        self.corner: dict | None = None     # a worst-case bound corner (see BOUNDS), or the nominal model
         sch = inputs.get("schematic") or next((p.name for p in project.glob("*.kicad_sch")), None)
         pcb = inputs.get("board") or next((p.name for p in project.glob("*.kicad_pcb")), None)
         self.sch = project / sch if sch else None
@@ -220,6 +269,9 @@ class Context:
     def cap_param(self, ref: str, key: str) -> Param:
         entry = (self.d.get("capacitors") or {}).get(ref) or {}
         p = param(entry.get(key), name=f"{ref} {key}")
+        if self.corner is not None and key == "esl" and (p is None or not p.source):
+            v, src = self.corner["esl"], BOUNDS["esl"]["source"]
+            return Param(v, "H", src, f"{ref} ESL (bound corner)")
         if p is not None:
             return p
         if ("capacitor", key) not in DEFAULTS:
@@ -236,7 +288,9 @@ class Context:
         return (pts, entry.get("source") or "") if pts else (None, "")
 
     def derate(self, ref: str, v: float) -> float:
-        pts, _ = self.dc_bias(ref)
+        pts, src = self.dc_bias(ref)
+        if self.corner is not None and not (pts and src):
+            return self.corner["cbias"]            # an unsourced curve is replaced by the bound
         if not pts:
             return 1.0
         xs, ys = zip(*sorted(pts))
@@ -654,6 +708,15 @@ def r03(ctx):
               f"{i:g} A (switched SPICE, {len(ctx.grid)} operating points)", ok,
               "switched SPICE at the set-point over Vin x load", ctx.power_inputs() | {"limit": lim},
               value=r["vload_pp"], limit=val(lim), lever="more or lower-ESR output capacitance; larger L")
+    # the operating points where ripple is largest: the nominal worst and full load at both input extremes
+    vmax, io = ctx.vins[-1], ctx.loads[-1]
+    points = list(dict.fromkeys([(v, i), (vmax, io), (ctx.vins[0], io)]))
+
+    def ripple_at(cctx):
+        return max(cctx.with_layout(cctx.testbench(pv, pi), edges=False)
+                   .run_at_setpoint(cctx.s.setpoint_iterations)["vload_pp"] for pv, pi in points)
+    bounded(ctx, c, ripple_at, lambda x: x * 1e3, "mVpp",
+            f"at Vin {', '.join(f'{pv:g} V/{pi:g} A' for pv, pi in points)}")
     return [c], dict(figs)
 
 
@@ -983,7 +1046,8 @@ def slots(ctx) -> list[Slot]:
         Slot(rid("Output accuracy", "R-02"), "Output accuracy", "worst-case window at the load",
              ["Output voltage window at the load"], r02, "within the output window", layout=True),
         Slot(rid("Output ripple", "R-03"), "Output ripple", "switched SPICE over Vin x load",
-             ["Output ripple vs input voltage", "Input voltage and inductor current ripple vs input voltage",
+             ["Inductor ripple current vs input voltage",
+              "Input capacitor RMS current and inductor peak current vs input voltage",
               "Output voltage ripple (AC part)", "Input voltage ripple at the IC (AC part)", "Inductor current",
               "Switch-node voltage"], r03, "ripple limit"),
         Slot(rid("Load transient", "R-04"), "Load transient", "closed-loop load step", ["Load step response"], r04,
@@ -1078,16 +1142,19 @@ def template(project: str | Path, iteration: int | None = None) -> Path:
     guessed from the schematic, limits parsed from the accepted specification, every other
     value null for the assistant to fill with a source. Values already in the file are kept."""
     project = Path(project)
+    if not project.is_dir():                       # never create a project folder
+        raise ValueError(f"no project folder {project}")
     F = (Folders(project, iteration) if iteration else Folders.latest(project)).make()
     path = F.inputs / INPUTS_FILE
     old = load_json(path)
     spec = dsn.load(project, dsn.SPEC) or {}
     sch = next(project.glob("*.kicad_sch"), None)
     pcb = next(project.glob("*.kicad_pcb"), None)
-    refs = {}
+    refs, comps = {}, {}
     if sch:
         try:
-            refs = _guess_refs(netlist.load(sch))
+            net = netlist.load(sch)
+            refs, comps = _guess_refs(net), net.components
         except Exception:
             refs = {}
     nets = refs.pop("nets", {})
@@ -1181,6 +1248,8 @@ def template(project: str | Path, iteration: int | None = None) -> Path:
         return have if have not in (None, "", []) else new
 
     doc = merge(doc, old) if old else doc
+    from .. import partdata
+    partdata.fill_inputs(doc, comps)        # values already fetched for these MPNs (sim_fetch_part_data)
     path.write_text(json.dumps(doc, indent=2, ensure_ascii=False), encoding="utf-8")
     return path
 
@@ -1212,6 +1281,8 @@ def run(project: str | Path, iteration: int | None = None, settings: Settings = 
     the SPICE grid as JSON in ``sim/results``). ``extra``: a function ctx -> [Check] whose
     checks follow the standard ones; it never replaces or reorders them."""
     project = Path(project)
+    if not project.is_dir():                       # never create a project folder
+        raise ValueError(f"no project folder {project}")
     F = (Folders(project, iteration) if iteration else Folders.latest(project)).make()
     path = F.inputs / INPUTS_FILE
     if not path.is_file():

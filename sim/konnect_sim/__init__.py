@@ -38,6 +38,8 @@ supplies the parts that must not be re-invented in every script:
                 figures, reports and design records
 - ``design``  : the specification and part selection, each a draft until the
                 user approves it
+- ``partdata``: manufacturer data per MPN in the user's parts cache: datasheet fetched,
+                values recorded only with a verbatim quote from their page
 - ``suites``  : the standard verification per circuit class (``suites.buck``): the
                 same checks, operating points, solver settings and charts for every
                 design of the class
@@ -49,5 +51,5 @@ rather than sourced is reported as INCOMPLETE, never PASS.
 
 __all__ = ["spice", "netlist", "units", "report", "buck", "parasitics", "layout", "cycle", "stackup", "copper",
            "parts", "losses", "thermal", "converter", "scenarios", "stress", "inputfilter", "emi",
-           "corners", "budget", "figures", "document", "project", "design", "suites"]
+           "corners", "budget", "figures", "document", "project", "design", "partdata", "suites"]
 __version__ = "0.3.0"

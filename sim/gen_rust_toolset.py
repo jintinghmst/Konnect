@@ -123,6 +123,18 @@ OVERRIDES = {
         "nets": {"type": "object", "additionalProperties": {"type": "string"},
                  "description": "{VIN, GND, SW, VOUT: board net name} when they differ"},
         "er": NUM_OR_SOURCED},
+    "sim_fetch_part_data": {
+        "action": {"enum": ["fetch", "record", "model", "apply", "status"]},
+        "role": {"enum": ["ic", "inductor", "capacitor"]},
+        "values": {"type": "array", "minItems": 1, "items": {
+            "type": "object", "additionalProperties": False,
+            "properties": {"field": {"type": "string"},
+                           "value": {"anyOf": [{"type": "number"}, {"type": "string"}],
+                                     "description": "SI units (ohm, A, V, s, Hz, ...); a word for text fields"},
+                           "page": {"type": "integer", "minimum": 1},
+                           "quote": {"type": "string", "description": "the line, verbatim, from that page"},
+                           "note": {"type": "string"}},
+            "required": ["field", "value", "page", "quote"]}}},
     "sim_verify": {"circuit": {"enum": ["buck"], "default": "buck",
                                "description": "circuit class with a standard suite"}},
     "sim_layout_calc": {"kind": {"enum": ["microstrip", "via_inductance", "via_resistance", "ipc2221_width",

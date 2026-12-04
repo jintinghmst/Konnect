@@ -45,6 +45,7 @@ TOOLS = {
     "sim_layout_calc": (tools.layout_calc, True),
     "sim_layout_parasitics": (tools.layout_parasitics, False),
     "sim_verify": (tools.verify, False),
+    "sim_fetch_part_data": (tools.fetch_part_data, False),
     "sim_write_spec": (tools.write_spec, False),
     "sim_write_part_selection": (tools.write_part_selection, False),
     "sim_approve_record": (tools.approve_record, False),

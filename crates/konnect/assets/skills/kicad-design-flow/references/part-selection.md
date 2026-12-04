@@ -29,6 +29,7 @@ table, so the `kicad-simulation` checks can use it as sourced input later.
 | Protection: hiccup or latch, thermal shutdown, OVP | R-09 |
 | Package thermal resistance on a real board (θJA from the datasheet's EVM, not JEDEC alone) | R-08 |
 | Vendor model (SPICE or SIMPLIS) available for verification | Stage 5 evidence |
+| Manufacturer data the verification can source: datasheet tables, and for passives the curves (DC bias, ESR(f), L(I), core loss) as vendor model files | Stage 5 evidence: without them the dependent checks stay INCOMPLETE |
 | Availability, price, assembler class (JLCPCB basic or extended), second source | Cost and assembly |
 
 Compare at least two candidates. Record the losers with the reason they lost; that is
@@ -45,6 +46,10 @@ what lets the user overrule a choice.
 
 The `sim_inductor_check` and `sim_capacitor_check` tools take these values directly; a
 value without a datasheet source leaves the dependent checks `INCOMPLETE`.
+
+Prefer passives whose manufacturer publishes the data the checks need (Murata, Samsung,
+TDK, KEMET capacitor models; Würth, Coilcraft, Bourns inductor curves). A cheaper part
+without curves costs a check: say so in its `risks`.
 
 ## Passives and general rules
 
