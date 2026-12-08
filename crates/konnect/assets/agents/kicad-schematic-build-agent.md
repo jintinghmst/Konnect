@@ -37,11 +37,15 @@ load_toolset("templates")
 
 **Step 1: Understand Requirements**
 - A new design follows the `kicad-design-flow` stages: the user must have accepted the
-  specification and the part selection first. `load_toolset("design")` and call
-  `sim_design_status(project_dir)`. Unless its `next` says the schematic stage may
-  start, stop and hand back: stages 1 and 2 are done with the user, not by this agent.
-- Use the parts in `design/records/02_part_selection.json` (or its PDF) exactly. A substitution goes back to
-  the user through a revised part selection.
+  specification first. `load_toolset("design")` and call `sim_design_status(project_dir)`.
+  At stage 1 stop and hand back: the specification is settled with the user, not by this agent.
+- In stage 2 this agent chooses the parts for the accepted specification (per the skill's
+  `references/part-selection.md`) and records them as a draft with `sim_write_part_selection`;
+  the user accepts them later, with the simulated schematic, in the schematic review.
+- Draw the schematic with the parts of `design/records/02_part_selection.json`. A substitution
+  updates that record (`sim_write_part_selection` with a `change`). Set `MPN`, `Manufacturer`
+  and `LCSC` on every part so stage 3 can fetch its data. Do not start the layout: the
+  schematic is simulated and reviewed first.
 - Clarify voltage rails, interfaces, constraints
 - Identify exact manufacturer parts, package suffixes, and authoritative datasheets
 - Identify key ICs and their support circuitry

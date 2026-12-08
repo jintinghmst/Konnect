@@ -45,7 +45,9 @@ recovery rules to the fields this installed server actually returns. Guidance
 does not establish that a missing server-side check ran.
 
 A request to design a new circuit or board follows the `kicad-design-flow` skill:
-specification, then part selection, each accepted by the user before the next stage.
+specification (accepted by the user), then parts and schematic, then simulation of the
+schematic, which the user accepts in a schematic review before any layout, then layout
+and post-layout verification.
 
 1. **Identify the project** — locate the `.kicad_pro` file
 2. **Classify the task** — read-only (Channel 2 or 3) or write (Channel 1)

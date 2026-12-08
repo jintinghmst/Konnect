@@ -1,18 +1,24 @@
-"""Design records: the specification and the part selection, each approved by the user
-before the design moves on.
+"""Design records and the gates between the stages of a design.
 
-A PCB design runs through stages, and the user decides at the end of each one (the
-``kicad-design-flow`` skill):
+A PCB design runs through stages, and the user decides at two gates (the
+``kicad-design-flow`` skill). The schematic is simulated before any layout work, so a
+design problem is fixed while it is still cheap:
 
-    1. specification   requirements with test condition and pass criterion  -> user accepts
-    2. part selection  the chosen parts, why, and which requirements they serve -> user accepts
-    3. schematic, layout, verification (the other skills)
+    1. specification          requirements, test conditions, pass criteria     -> user accepts
+    2. parts + schematic      parts chosen for the specification (draft record), schematic drawn
+    3. schematic simulation   the standard suite on the schematic (ideal copper); no FAIL may remain
+       schematic review       parts + schematic + simulation results + open items -> user accepts
+    4. layout
+    5. post-layout verification   the suite again with the board's parasitics; a FAIL sends the
+                                  design back to the layout
+    6. manufacture            on the user's explicit yes
 
 Each record is rendered as a PDF for people to read (Word on request); its JSON, the source
 of truth the tools read, is kept apart in ``records/``:
 
     design/01_specification.pdf      design/records/01_specification.json
     design/02_part_selection.pdf     design/records/02_part_selection.json
+    design/03_schematic_review.pdf   design/records/03_schematic_review.json
 
 Rules the functions enforce, so the gates hold whatever the assistant does:
 
@@ -20,8 +26,11 @@ Rules the functions enforce, so the gates hold whatever the assistant does:
   name of the approver and their statement.
 - Changing an accepted record starts a new draft revision; approval does not carry over.
 - The part selection can be written only against an accepted specification, and every
-  requirement it cites must exist there. Revising the specification turns an accepted
-  part selection back into a draft that names the revision it was based on.
+  requirement it cites must exist there. It is accepted together with the schematic review.
+- The schematic review can be accepted only when the simulation it records has no FAIL and
+  the schematic and results are unchanged since it was written. Its acceptance accepts the
+  part selection and the listed open items (INCOMPLETE checks).
+- Revising the specification reopens the part selection and the review built on it.
 """
 from __future__ import annotations
 
@@ -34,8 +43,8 @@ from . import document
 from .project import Folders
 
 DRAFT, ACCEPTED = "draft", "accepted"
-SPEC, PARTS = "specification", "part_selection"
-STEMS = {SPEC: "01_specification", PARTS: "02_part_selection"}
+SPEC, PARTS, REVIEW = "specification", "part_selection", "schematic_review"
+STEMS = {SPEC: "01_specification", PARTS: "02_part_selection", REVIEW: "03_schematic_review"}
 ORIGINS = ("user", "assumed", "standard", "datasheet")     # who set a requirement's limit
 
 
@@ -164,8 +173,9 @@ def parts_markdown(rec: dict, spec: dict) -> str:
         lines.append(f"| {r['id']} | {_cell(r['category'])} | "
                      f"{_cell(', '.join(by[r['id']]) or 'not by a part choice (layout or verification)')} |")
     lines.append("")
-    lines += _footer(rec, "To continue, the user accepts this part selection, or names the parts to change and why; "
-                          "a change produces the next revision.")
+    lines += _footer(rec, "This selection is accepted together with the schematic review (after the schematic has "
+                          "been drawn and simulated). The user may name parts to change at any time; a change "
+                          "produces the next revision.")
     return "\n".join(lines) + "\n"
 
 
@@ -176,7 +186,8 @@ def _render(project: str | Path, kind: str, rec: dict, documents) -> dict:
     old = Folders(Path(project)).design / js.name                      # retire a record from the old place
     if old.is_file():
         old.unlink()
-    text = spec_markdown(rec) if kind == SPEC else parts_markdown(rec, load(project, SPEC))
+    text = (spec_markdown(rec) if kind == SPEC else parts_markdown(rec, load(project, SPEC)) if kind == PARTS
+            else review_markdown(rec))
     md.write_text(text, encoding="utf-8")
     out = {"json": str(js)} | document.render(md, [d for d in documents if d != "md"])
     if "md" in documents:
@@ -257,6 +268,140 @@ def write_parts(project: str | Path, title: str, parts: list[PartChoice], notes:
     return out | {"revision": rec["revision"], "status": rec["status"], "requirements_not_cited": uncovered}
 
 
+# ── stage 3: the schematic review ─────────────────────────────────────────
+
+RESULTS = "buck_verification.json"
+
+
+def _sha(path) -> str | None:
+    import hashlib
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()[:12] if path and Path(path).is_file() else None
+
+
+def _schematic(project) -> Path | None:
+    return next(iter(sorted(Path(project).glob("*.kicad_sch"))), None)
+
+
+def _board_laid_out(project) -> bool:
+    pcb = next(iter(sorted(Path(project).glob("*.kicad_pcb"))), None)
+    return bool(pcb and "(footprint " in pcb.read_text(encoding="utf-8", errors="replace"))
+
+
+def verification_runs(project) -> list[dict]:
+    """Every standard-suite result in the project, oldest iteration first: {iteration, json,
+    stage ("schematic" before layout, "layout" with the board's parasitics), the schematic hash it
+    ran on (None for results written before the suite recorded it), counts, failed check names}."""
+    out = []
+    for n in Folders.iterations(project):
+        js = Folders(Path(project), n).results / RESULTS
+        if not js.is_file():
+            continue
+        data = json.loads(js.read_text(encoding="utf-8"))
+        suite = data.get("suite") or {}
+        notes = " ".join(data.get("notes") or [])
+        stage = suite.get("stage") or ("schematic" if "No board yet" in notes or "Pre-layout" in notes else "layout")
+        checks = data.get("checks") or []
+        out.append({"iteration": n, "json": str(js), "sha256": _sha(js), "stage": stage,
+                    "schematic_sha256": suite.get("schematic_sha256"),
+                    "fails": [c["name"] for c in checks if c["status"] == "FAIL"],
+                    "counts": {k: sum(c["status"] == k for c in checks) for k in ("PASS", "FAIL", "INCOMPLETE")},
+                    "checks": checks})
+    return out
+
+
+def _current(run: dict, project) -> bool:
+    """The run verified the schematic as it is now (by hash; by date for older results)."""
+    sch = _schematic(project)
+    if run["schematic_sha256"]:
+        return run["schematic_sha256"] == _sha(sch)
+    return bool(sch) and Path(run["json"]).stat().st_mtime >= sch.stat().st_mtime
+
+
+def review_markdown(rec: dict) -> str:
+    lines = _header(rec, "Schematic Review")
+    lines += [f"Specification revision {rec['spec_revision']}, part selection revision {rec['parts_revision']}, "
+              f"schematic `{rec['schematic']}` (sha256 {rec['schematic_sha256']}), simulation results of "
+              f"iteration {rec['iteration']} ({rec['stage']} stage).", "",
+              "Accepting this review accepts the part selection, the schematic, and the open items listed "
+              "below; the layout may then start.", "",
+              f"**Simulation: {rec['counts']['PASS']} PASS, {rec['counts']['FAIL']} FAIL, "
+              f"{rec['counts']['INCOMPLETE']} INCOMPLETE.**", ""]
+    if rec["fails"]:
+        lines += ["## FAIL: must be fixed before layout", "", "| Check | Result |", "|---|---|"]
+        lines += [f"| {_cell(c['name'])} | {_cell(c['result'])} |" for c in rec["fails"]]
+        lines += ["", "This review cannot be accepted until the parts or schematic are changed and a "
+                      "new simulation shows no FAIL.", ""]
+    lines += ["## Checks", "", "| Check | Status | Result |", "|---|---|---|"]
+    lines += [f"| {_cell(c['name'])} | {c['status']} | {_cell(c['result'][:160])} |" for c in rec["checks"]]
+    lines += ["", "## Open items (INCOMPLETE): accepted with this review", "",
+              "| Check | What would decide it |", "|---|---|"]
+    lines += [f"| {_cell(c['name'])} | {_cell(c['needs'])} |" for c in rec["open_items"]] or ["| – | – |"]
+    lines += ["", "## Re-checked after layout", "",
+              "Layout-dependent checks, re-run with the board's parasitics in the post-layout verification:", ""]
+    lines += [f"- {c}" for c in rec["after_layout"]] or ["- none"]
+    lines.append("")
+    lines += _footer(rec, "To continue to layout, the user accepts this review (and with it the part selection "
+                          "and the open items), or asks for changes to the parts or schematic.")
+    return "\n".join(lines) + "\n"
+
+
+REVIEW_KEYS = ("spec_revision", "parts_revision", "schematic_sha256", "results_sha256")
+
+
+def write_review(project: str | Path, iteration: int | None = None, documents=("pdf",)) -> dict:
+    """Write the schematic review from the latest standard-suite results (or those of
+    ``iteration``): the gate between the schematic and the layout."""
+    spec, parts = load(project, SPEC), load(project, PARTS)
+    if not spec or spec["status"] != ACCEPTED:
+        raise ValueError("the specification must be accepted first")
+    if not parts or parts["spec_revision"] != spec["revision"]:
+        raise ValueError("write the part selection for the current specification revision first")
+    sch = _schematic(project)
+    if sch is None:
+        raise ValueError("draw the schematic first")
+    runs = verification_runs(project)
+    if iteration is not None:
+        runs = [r for r in runs if r["iteration"] == int(iteration)]
+    if not runs:
+        raise ValueError("simulate the schematic first (sim_verify)")
+    run = runs[-1]
+    if not _current(run, project):
+        raise ValueError(f"the simulation in iteration {run['iteration']} predates the current schematic: "
+                         f"re-run sim_verify")
+    checks = run["checks"]
+    after = [c["name"] for c in checks if c.get("layout") or "decided after layout" in (c.get("to_complete") or "")]
+    open_items = [{"name": c["name"],
+                   "needs": c.get("to_complete") or ("unsourced: " + "; ".join(c.get("assumptions") or []))}
+                  for c in checks if c["status"] == "INCOMPLETE" and c["name"] not in after]
+    old = load(project, REVIEW)
+    rec = _revise(old, {"kind": REVIEW, "project": str(Path(project)), "title": spec["title"],
+                        "spec_revision": spec["revision"], "parts_revision": parts["revision"],
+                        "schematic": sch.name, "schematic_sha256": _sha(sch), "results": run["json"],
+                        "results_sha256": run["sha256"], "iteration": run["iteration"], "stage": run["stage"],
+                        "counts": run["counts"],
+                        "fails": [{"name": c["name"], "result": c["result"]} for c in checks if c["status"] == "FAIL"],
+                        "checks": [{"name": c["name"], "status": c["status"], "result": c["result"]} for c in checks],
+                        "open_items": open_items, "after_layout": after}, REVIEW_KEYS,
+                  f"simulation iteration {run['iteration']}")
+    out = _render(project, REVIEW, rec, documents)
+    return out | {"revision": rec["revision"], "status": rec["status"], "fails": [f["name"] for f in rec["fails"]],
+                  "open_items": len(open_items), "after_layout": after}
+
+
+def _review_stale(project, rec: dict) -> str:
+    """Why a review no longer matches the design ('' when it does)."""
+    spec, parts = load(project, SPEC), load(project, PARTS)
+    if not spec or rec["spec_revision"] != spec["revision"]:
+        return "the specification was revised"
+    if not parts or rec["parts_revision"] != parts["revision"]:
+        return "the part selection was revised"
+    if rec["schematic_sha256"] != _sha(_schematic(project)):
+        return "the schematic changed"
+    if rec["results_sha256"] != _sha(rec["results"]):
+        return "the simulation results changed"
+    return ""
+
+
 def approve(project: str | Path, kind: str, approved_by: str, statement: str, documents=("pdf",)) -> dict:
     """Record the user's acceptance of the current revision of a record."""
     if kind not in STEMS:
@@ -271,33 +416,80 @@ def approve(project: str | Path, kind: str, approved_by: str, statement: str, do
         if not spec or spec["status"] != ACCEPTED or spec["revision"] != rec["spec_revision"]:
             raise ValueError("the part selection was written against specification revision "
                              f"{rec['spec_revision']}, which is not the accepted current one; rewrite it first")
+    if kind == REVIEW:
+        if rec["fails"]:
+            raise ValueError("the schematic simulation has FAIL checks: " + ", ".join(f["name"] for f in rec["fails"])
+                             + "; change the parts or schematic, re-simulate and rewrite the review")
+        why = _review_stale(project, rec)
+        if why:
+            raise ValueError(f"{why} since the review was written: re-simulate and rewrite it")
     if rec["status"] == ACCEPTED:
         return {"status": ACCEPTED, "revision": rec["revision"], "already": True}
     rec["status"] = ACCEPTED
     rec["approvals"].append({"revision": rec["revision"], "date": str(date.today()), "by": approved_by,
                              "statement": statement})
-    return _render(project, kind, rec, documents) | {"status": ACCEPTED, "revision": rec["revision"]}
+    out = _render(project, kind, rec, documents) | {"status": ACCEPTED, "revision": rec["revision"]}
+    if kind == REVIEW:                              # the review accepts the parts it was written on
+        parts = load(project, PARTS)
+        if parts["status"] != ACCEPTED:
+            parts["status"] = ACCEPTED
+            parts["approvals"].append({"revision": parts["revision"], "date": str(date.today()), "by": approved_by,
+                                       "statement": f"{statement} (with schematic review revision {rec['revision']})"})
+            _render(project, PARTS, parts, documents)
+        out["part_selection"] = ACCEPTED
+    return out
 
 
 def status(project: str | Path) -> dict:
-    """Where the design stands and what the next step is."""
-    spec, parts = load(project, SPEC), load(project, PARTS)
+    """Where the design stands, its stage, and the next step the gates allow."""
+    spec, parts, review = load(project, SPEC), load(project, PARTS), load(project, REVIEW)
 
     def brief(r):
         return None if r is None else {"revision": r["revision"], "status": r["status"],
                                        "json": str(_path(project, r["kind"]))}
 
+    runs = verification_runs(project)
+    pre = [r for r in runs if r["stage"] == "schematic"]
+    post = [r for r in runs if r["stage"] == "layout"]
+    stage = 1
     if spec is None:
         nxt = "write the specification (stage 1), then wait for the user to accept it"
     elif spec["status"] != ACCEPTED:
         nxt = "the specification is a draft: wait for the user to accept it or change it"
-    elif parts is None:
-        nxt = "select the parts (stage 2), then wait for the user to accept them"
-    elif parts["spec_revision"] != spec["revision"]:
+    elif parts is not None and parts["spec_revision"] != spec["revision"]:
+        stage = 2
         nxt = (f"the part selection is based on specification revision {parts['spec_revision']}, now "
-               f"{spec['revision']}: revise it, then wait for the user")
-    elif parts["status"] != ACCEPTED:
-        nxt = "the part selection is a draft: wait for the user to accept it or change it"
+               f"{spec['revision']}: revise the parts and the schematic (stage 2)")
+    elif parts is None or _schematic(project) is None:
+        stage = 2
+        nxt = "select the parts (draft part selection) and draw the schematic (stage 2)"
+    elif review is None or review["status"] != ACCEPTED or _review_stale(project, review):
+        stage = 3
+        latest = runs[-1] if runs else None             # a run with the board's parasitics also counts
+        if latest is None or not _current(latest, project):
+            nxt = "simulate the schematic with sim_verify (stage 3)"
+        elif latest["fails"]:
+            nxt = ("the schematic simulation FAILs " + ", ".join(latest["fails"])
+                   + ": change the parts or schematic and re-simulate (stage 3); layout is blocked")
+        elif review is None or _review_stale(project, review):
+            nxt = ("write the schematic review (sim_write_schematic_review), then wait for the user to accept it"
+                   + (f" ({_review_stale(project, review)} since the last review)" if review else ""))
+        else:
+            nxt = ("the schematic review is a draft: wait for the user to accept it (with its open items) "
+                   "or ask for changes")
+    elif not _board_laid_out(project):
+        stage, nxt = 4, "schematic review accepted: the layout may start (stage 4)"
     else:
-        nxt = "specification and parts accepted: the schematic stage may start"
-    return {"specification": brief(spec), "part_selection": brief(parts), "next": nxt}
+        stage = 5
+        latest = post[-1] if post else None
+        if latest is None or not _current(latest, project) or (pre and latest["iteration"] < pre[-1]["iteration"]):
+            nxt = ("run the post-layout verification: sim_verify with the board's parasitics in a new "
+                   "iteration (stage 5)")
+        elif latest["fails"]:
+            nxt = ("the post-layout verification FAILs " + ", ".join(latest["fails"])
+                   + ": fix the layout (kicad-sim-optimize) and re-verify")
+        else:
+            stage, nxt = 6, "verified after layout: manufacturing outputs may be prepared on the user's explicit yes"
+    return {"stage": stage, "specification": brief(spec), "part_selection": brief(parts),
+            "schematic_review": brief(review), "next": nxt,
+            "verification": [{k: r[k] for k in ("iteration", "stage", "counts", "fails")} for r in runs]}

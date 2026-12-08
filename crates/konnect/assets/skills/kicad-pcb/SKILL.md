@@ -16,6 +16,11 @@ ALL modifications go through MCP tools — never edit .kicad_pcb files directly.
 
 ## Prerequisites
 
+In a staged design (`kicad-design-flow`), layout starts only after the user has accepted
+the schematic review: `sim_design_status` must report stage 4 or later. If it reports a
+FAIL in the schematic simulation or an unaccepted review, stop and go back to the
+schematic.
+
 Most PCB layout operations require KiCAD to be running with the board file open. The IPC
 connection communicates with the running KiCAD instance in real-time.
 

@@ -986,7 +986,7 @@ def s04(ctx):
 
 def s05(ctx):
     if ctx.board is None:
-        raise Missing(["a placed and routed board (the .kicad_pcb has no footprints yet)"])
+        raise Missing(["the layout: decided after layout (no board yet)"])
     ln = ctx.lumped
     base = ln.details["layout_parasitics"]
     io = val(ctx.op["iout_max"])
@@ -1306,11 +1306,17 @@ def run(project: str | Path, iteration: int | None = None, settings: Settings = 
         rep.notes.append("Suite defaults used where the inputs file has no value (assumed): "
                          + ", ".join(sorted(set(ctx.assumed_defaults))) + ".")
     if ctx.board is None:
-        rep.notes.append("No board yet: every check uses ideal copper.")
+        rep.notes.append("Pre-layout verification of the schematic: every check uses ideal copper. "
+                         "Layout-dependent checks are re-run with the board's parasitics after layout.")
     doc, js = rep.write(F.iteration_reports, "buck_verification", documents=documents)
     data = json.loads(Path(js).read_text(encoding="utf-8"))
     data["suite"] = {"name": NAME, "version": VERSION, "inputs": str(path), "inputs_hash": header.inputs_hash,
-                     "settings": header.settings}
+                     "settings": header.settings,
+                     # what this run verified: the schematic alone (stage 3) or the laid-out board (stage 5)
+                     "stage": "layout" if ctx.board is not None else "schematic",
+                     "schematic": ctx.sch.name if ctx.sch else None,
+                     "schematic_sha256": file_hash(ctx.sch) if ctx.sch else None,
+                     "board_sha256": file_hash(ctx.pcb) if ctx.board is not None else None}
     Path(js).write_text(json.dumps(data, indent=1), encoding="utf-8")
     counts = {s: sum(c.status == s for c in checks) for s in ("PASS", "FAIL", "INCOMPLETE")}
     return {"verdict": rep.verdict, "counts": counts, "checks": [c.name for c in checks],

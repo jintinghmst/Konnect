@@ -812,7 +812,7 @@ def verify(project_dir: str, circuit: str = "buck", iteration: int | None = None
     return suites.run(project_dir, circuit, iteration)
 
 
-# ── design records: the user-approved specification and part selection ────
+# ── design records: the specification, the part selection and the schematic review ────
 
 def write_spec(project_dir: str, title: str, requirements: list, brief: str = "", notes: list | None = None,
                change: str = "", documents: list | None = None) -> dict:
@@ -830,8 +830,10 @@ def write_spec(project_dir: str, title: str, requirements: list, brief: str = ""
 
 def write_part_selection(project_dir: str, title: str, parts: list, notes: list | None = None,
                          change: str = "", documents: list | None = None) -> dict:
-    """Write the part selection (stage 2) as a draft for the user to accept:
+    """Write the part selection (stage 2, with the schematic) as a draft:
     design/02_part_selection.pdf. Refused until the specification is accepted.
+    It is accepted together with the schematic review, after the schematic has
+    been drawn and simulated.
     Each part: {role, part (MPN), reasons [..], requirements [ids it serves],
     manufacturer, key_values, alternatives [..], datasheet, sourcing,
     references, risks}; every cited id must exist in the specification."""
@@ -844,15 +846,32 @@ def write_part_selection(project_dir: str, title: str, parts: list, notes: list 
 def approve_record(project_dir: str, record: str, approved_by: str, statement: str,
                    documents: list | None = None) -> dict:
     """Record the user's acceptance of the current revision of the
-    specification or part selection. Call only after the user has accepted it
-    in their own words, and pass those words as ``statement``."""
+    specification (gate 1) or the schematic review (gate 2, which also accepts
+    the part selection; refused while the simulation has a FAIL or the
+    schematic changed since the review). Call only after the user has accepted
+    it in their own words, and pass those words as ``statement``."""
     from . import design
     return design.approve(project_dir, record, approved_by, statement,
                           ["pdf"] if documents is None else documents)
 
 
+def write_schematic_review(project_dir: str, iteration: int | None = None,
+                           documents: list | None = None) -> dict:
+    """Write the schematic review (end of stage 3), the gate between the
+    schematic and the layout: design/03_schematic_review.pdf with the
+    simulation results of the schematic (latest iteration unless given), the
+    FAIL checks (none may remain for acceptance), the open INCOMPLETE items the
+    user accepts with it, and the checks re-run after layout. Refused until the
+    specification is accepted, the part selection is written, and sim_verify
+    has run on the current schematic."""
+    from . import design
+    return design.write_review(project_dir, iteration, ["pdf"] if documents is None else documents)
+
+
 def design_status(project_dir: str) -> dict:
-    """Where the staged design stands (specification and part selection:
-    revision, draft or accepted) and the next step it allows."""
+    """Where the staged design stands (stage 1 specification, 2 parts and
+    schematic, 3 schematic simulation and review, 4 layout, 5 post-layout
+    verification, 6 manufacture), its records, its verification runs, and the
+    next step the gates allow."""
     from . import design
     return design.status(project_dir)

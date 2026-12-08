@@ -1,6 +1,6 @@
 # Part Selection
 
-How the assistant chooses parts in stage 2 and what it records for each. A choice is
+How the assistant chooses parts in stage 2 (with the schematic) and what it records for each. A choice is
 only as good as the datasheet values behind it. Every key value names its document and
 table, so the `kicad-simulation` checks can use it as sourced input later.
 
@@ -28,8 +28,8 @@ table, so the `kicad-simulation` checks can use it as sourced input later.
 | Light-load mode (PFM or forced PWM) | Light-load requirement, R-03 |
 | Protection: hiccup or latch, thermal shutdown, OVP | R-09 |
 | Package thermal resistance on a real board (θJA from the datasheet's EVM, not JEDEC alone) | R-08 |
-| Vendor model (SPICE or SIMPLIS) available for verification | Stage 5 evidence |
-| Manufacturer data the verification can source: datasheet tables, and for passives the curves (DC bias, ESR(f), L(I), core loss) as vendor model files | Stage 5 evidence: without them the dependent checks stay INCOMPLETE |
+| Vendor model (SPICE or SIMPLIS) available for verification | Stage 3 evidence (schematic simulation) |
+| Manufacturer data the verification can source: datasheet tables, and for passives the curves (DC bias, ESR(f), L(I), core loss) as vendor model files | Stage 3 evidence: without them the dependent checks stay INCOMPLETE |
 | Availability, price, assembler class (JLCPCB basic or extended), second source | Cost and assembly |
 
 Compare at least two candidates. Record the losers with the reason they lost; that is

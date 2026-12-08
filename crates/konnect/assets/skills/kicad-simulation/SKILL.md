@@ -27,6 +27,16 @@ in the separate `design` toolset. Pass every sourced input as
 `{"value": v, "source": "..."}`; a bare number is an assumption. Board tools
 read the saved board, so refill zones and save first.
 
+**When it runs in a design (`kicad-design-flow`).** Twice:
+
+- **Stage 3, before any layout:** on the schematic with ideal copper. Any FAIL is fixed in
+  the parts or schematic and re-simulated; when none remains, `sim_write_schematic_review`
+  records the result, the open INCOMPLETE items and the checks left for layout, and the
+  user accepts it before the layout starts.
+- **Stage 5, after layout:** the same suite in a new iteration with the board's lumped
+  parasitics (see "Layout parasitics"). A new FAIL is fixed in the layout
+  (`kicad-sim-optimize`).
+
 A circuit class with a standard suite (a **buck converter**) is verified only by that
 suite, `sim_verify`: see "Standard verification suites" below. For other
 topology-specific questions the assistant writes a script on the `konnect_sim` Python
@@ -309,8 +319,9 @@ check is incomplete, otherwise PASS.
 
 Once the board exists, every check that the copper can change is simulated with the
 board's parasitics, never with ideal wires: output accuracy at the load, ripple, load
-step, efficiency, switch-node and pin stress, input-network interaction. Schematic-only
-results are labelled "schematic only, no layout parasitics" in the report.
+step, efficiency, switch-node and pin stress, input-network interaction. Results without
+a board are the stage 3 pre-layout verification, labelled as such in the report; they are
+superseded by the stage 5 run with the board.
 
 1. Save the board with filled zones, then call `sim_layout_parasitics` (or
    `parasitics.extract_buck` in a script) with the IC pins, the input and output

@@ -17,7 +17,7 @@ gives a default **test condition** and a **proposed pass criterion**.
 - Mark the condition corners: minimum, nominal and maximum input; zero, typical and
   maximum load; minimum and maximum ambient.
 
-The verification column names how stage 5 will check each item: the `kicad-simulation`
+The verification column names how stages 3 and 5 will check each item: the `kicad-simulation`
 method and the bench test.
 
 ## 1. Power converters (DC/DC, LDO, regulators)
@@ -79,7 +79,7 @@ Propose these; the user keeps or removes them.
 
 - **Measurable:** a quantity, a limit and a unit. "Low ripple" is not a requirement.
 - **Conditioned:** every corner that changes the answer is in the test condition.
-- **Verifiable twice:** name the simulation and the bench test now, so stage 5 knows what
+- **Verifiable twice:** name the simulation and the bench test now, so stages 3 and 5 know what
   to run.
 - **Justified:** the rationale of an assumed limit says what drives it, such as the
   load's tolerance, a downstream ADC or the thermal budget.

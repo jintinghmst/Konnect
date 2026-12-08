@@ -36,8 +36,8 @@ supplies the parts that must not be re-invented in every script:
 - ``document``: render a Markdown report as PDF or Word, text and figures together
 - ``project`` : the standard folders of a project's scripts, inputs, results,
                 figures, reports and design records
-- ``design``  : the specification and part selection, each a draft until the
-                user approves it
+- ``design``  : the specification, part selection and schematic review (the gate
+                before layout), each a draft until the user approves it; the stage status
 - ``partdata``: manufacturer data per MPN in the user's parts cache: datasheet fetched,
                 values recorded only with a verbatim quote from their page
 - ``suites``  : the standard verification per circuit class (``suites.buck``): the

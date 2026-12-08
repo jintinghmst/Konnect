@@ -33,6 +33,10 @@ Stop and report `BLOCKED` naming the missing item if any is absent:
 
 1. A complete schematic, ERC clean, and a placed and routed board with a DRC
    result: build these with the `kicad-schematic` and `kicad-pcb` skills first.
+   In a staged design (`kicad-design-flow`) this cycle is stage 5: the schematic
+   review must be accepted (`sim_design_status` stage 5), so the schematic has
+   already passed its pre-layout simulation. A fix that needs a schematic change
+   goes back to stage 3 and the user, not into this cycle.
 2. A specification. Limits the user did not give stay **assumed**; the cycle
    may optimise against them but the final report keeps them assumed.
 3. A per-project simulation script in `iteration<N>/sim/scripts/` that

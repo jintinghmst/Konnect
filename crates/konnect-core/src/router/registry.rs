@@ -154,9 +154,9 @@ pub static ALL_TOOLSETS: &[ToolsetMeta] = &[
     },
     ToolsetMeta {
         name: "design",
-        description: "Staged design records approved by the user: the specification (requirements with test condition and pass criterion) and the part selection with reasons",
+        description: "Staged design records approved by the user: the specification (requirements with test condition and pass criterion), the part selection with reasons, and the schematic review that gates layout on a simulated schematic",
         category: "project",
-        tool_count: 4,
+        tool_count: 5,
     },
 ];
 

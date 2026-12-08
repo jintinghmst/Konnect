@@ -3,7 +3,7 @@ project reads the same way:
 
     <project>/
       *.kicad_pro / _sch / _pcb
-      design/                         the user-approved specification and part selection (PDF;
+      design/                         the user-approved specification, part selection and schematic review (PDF;
                                       their JSON, and the optimisation cycle's log, in design/records/)
       iteration1/sim/scripts/         the scripts that produced this iteration (re-runnable)
       iteration1/sim/inputs/          sourced inputs: fabricator stackup, values read from datasheets

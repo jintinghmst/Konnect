@@ -48,6 +48,7 @@ TOOLS = {
     "sim_fetch_part_data": (tools.fetch_part_data, False),
     "sim_write_spec": (tools.write_spec, False),
     "sim_write_part_selection": (tools.write_part_selection, False),
+    "sim_write_schematic_review": (tools.write_schematic_review, False),
     "sim_approve_record": (tools.approve_record, False),
     "sim_design_status": (tools.design_status, True),
 }

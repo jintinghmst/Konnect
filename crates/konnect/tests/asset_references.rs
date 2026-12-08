@@ -769,6 +769,7 @@ fn backticked_tool_names_in_prose_exist_in_the_registry() {
         "cycle_log",
         "requirements_not_cited",
         "part_selection",
+        "schematic_review",
         "key_values",
         "board_map",
         "report_sources",

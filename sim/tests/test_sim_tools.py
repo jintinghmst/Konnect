@@ -21,7 +21,7 @@ FIXTURE = SIM.parent / "crates/konnect-sexp/tests/fixtures/pic_programmer.kicad_
 
 def test_catalog_lists_every_tool_with_a_schema():
     cat = cli.catalog()
-    assert len(cat) == len(cli.TOOLS) == 24
+    assert len(cat) == len(cli.TOOLS) == 25
     for t in cat:
         assert t["name"].startswith("sim_") and t["description"]
         sch = t["input_schema"]
@@ -245,7 +245,7 @@ def _bridge(*args, stdin=""):
 
 def test_bridge_protocol_as_konnect_calls_it():
     code, cat = _bridge("--catalog")
-    assert code == 0 and len(cat) == 24
+    assert code == 0 and len(cat) == 25
     code, out = _bridge("sim_layout_calc", stdin=json.dumps({"kind": "via_inductance",
                                                                "params": {"h_mm": 1.6, "d_mm": 0.4}}))
     assert code == 0 and out["ok"] and out["result"]["henry"] * 1e9 == pytest.approx(1.207, abs=0.01)
